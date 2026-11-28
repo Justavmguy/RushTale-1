@@ -22,62 +22,53 @@ const BODY_FONT = "'Segoe UI', 'Helvetica Neue', Arial, sans-serif";
 
 // ---- Characters (edit or add more here) ----
 const CHARACTERS = [
-  { name: 'Baller', sprite: 'baller', color: '#e02020', w: 20, h: 44, speed: 380, jump: 650 }
+  { name: 'Baller', sprite: 'baller', color: '#e02020', w: 20, h: 44, speed: 380, jump: 650, hp: 100 }
 ];
 const cardX = i => (W - (CHARACTERS.length * 240 + (CHARACTERS.length - 1) * 40)) / 2 + i * 280;
 
-// ---- Level (a grid of tiles) ----
-const T = 30;                      // tile size in pixels; the screen shows 32 x 18 tiles
-const ROWS = 18;
-const MAX_COLS = 320;
-const BAR = 52;                    // height of the editor toolbar
-let camX = 0;                      // camera position (left edge of the screen, in world pixels)
+// ---- Level (a grid of tiles, any size) ----
+const T = 30;                              // tile size in pixels; the screen shows 32 x 18 tiles
+const MIN_COLS = 32, MAX_COLS = 400;
+const MIN_ROWS = 18, MAX_ROWS = 120;
+const BAR = 52;                            // height of the editor toolbar
+const SAVE_KEY = 'rushtale.level.v2';
+let camX = 0, camY = 0;                    // camera: top-left corner of the screen, in world pixels
 
 // Tile codes. 1-4 are solid; everything else you walk through.
-const EMPTY = 0, GRASS = 1, DIRT = 2, ROCK = 3, CAVE = 4, SPIKE = 5, WATER = 6, FINISH = 7, CHECK = 8, BRWLER = 9;
-const LETTERS = '.#drc^~FCB';     // how each code is written in a saved level file
-const PALETTE = [                  // [tool id, name, tile code]
+const EMPTY = 0, GRASS = 1, DIRT = 2, ROCK = 3, CAVE = 4, SPIKE = 5, WATER = 6, FINISH = 7, CHECK = 8, BRWLER = 9, ARCHER = 10;
+const LETTERS = '.#drc^~FCBA';             // how each code is written in a saved level file
+const PALETTE = [                          // [tool id, name, tile code]
   ['grass', 'Grass', GRASS], ['dirt', 'Dirt', DIRT], ['rock', 'Rock', ROCK], ['cave', 'Cave rock', CAVE],
   ['spike', 'Spike', SPIKE], ['water', 'Water', WATER], ['finish', 'Finish flag', FINISH],
-  ['checkpoint', 'Checkpoint flag', CHECK], ['brwler', 'Brwler (enemy)', BRWLER],
+  ['checkpoint', 'Checkpoint flag', CHECK], ['brwler', 'Brwler (enemy)', BRWLER], ['archer', 'Archer (enemy)', ARCHER],
   ['erase', 'Erase', 0], ['spawn', 'Spawn point', -1]
 ];
 const TOOL_CODE = Object.fromEntries(PALETTE.map(p => [p[0], p[2]]));
 
-let level = loadLevel();           // the saved level, or the starter level
+// The starting map
+const STARTER_LEVEL = {"game": "rush-tale", "version": 1, "spawn": {"c": 6, "r": 15}, "map": ["................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................................................................................................................................................................................................................................................................................", "................^...^...........................................................................................................................................................................................................................................................", "...............########.........................................................................................................................................................................................................................................................", ".............##dddddddd#........................................................................................................................................................................................................................................................", "...........##dddddddddd##...........................B...........................................................................................................................................................................................................................", "..........##dddddddddddd##.........................##...........................................................................................................................................................................................................................", ".........#dddddddddddddd###.............B..B..B...###.C...^...^...^...F.........................................................................................................................................................................................................", "####################dd########~~~~~#############################################################################################################################################################################################################################################", "##############################^~~~^###########dddddd############################################################################################################################################################################################################################"]};
 
 function defaultLevel() {
-  const cols = 96;
-  const tiles = new Uint8Array(cols * ROWS);
-  const put = (c, r, k) => { tiles[r * cols + c] = k; };
-  for (let c = 0; c < cols; c++) for (let r = 16; r < ROWS; r++) put(c, r, GRASS);
-  for (let c = 18; c < 21; c++) put(c, 15, GRASS);
-  for (let c = 21; c < 24; c++) { put(c, 14, GRASS); put(c, 15, GRASS); }
-  put(30, 15, SPIKE); put(31, 15, SPIKE);
-  put(38, 15, BRWLER);
-  for (let c = 46; c < 52; c++) { put(c, 16, WATER); put(c, 17, ROCK); }
-  put(56, 15, CHECK);
-  put(90, 15, FINISH);
-  return { cols, rows: ROWS, tiles, spawn: { c: 2, r: 15 } };
+  return levelFromJSON(JSON.stringify(STARTER_LEVEL));
 }
 
 function levelToJSON() {
   const map = [];
-  for (let r = 0; r < ROWS; r++) {
+  for (let r = 0; r < level.rows; r++) {
     let row = '';
     for (let c = 0; c < level.cols; c++) row += LETTERS[level.tiles[r * level.cols + c]];
     map.push(row);
   }
-  return JSON.stringify({ game: 'rush-tale', version: 1, cols: level.cols, rows: ROWS, spawn: level.spawn, map });
+  return JSON.stringify({ game: 'rush-tale', version: 1, cols: level.cols, rows: level.rows, spawn: level.spawn, map });
 }
 
 function levelFromJSON(text) {
   const d = JSON.parse(text);
-  if (!d || !Array.isArray(d.map) || d.map.length !== ROWS || typeof d.map[0] !== 'string') return null;
-  const cols = d.map[0].length;
-  if (cols < 32 || cols > MAX_COLS) return null;
-  const tiles = new Uint8Array(cols * ROWS);
-  for (let r = 0; r < ROWS; r++) {
+  if (!d || !Array.isArray(d.map) || typeof d.map[0] !== 'string') return null;
+  const rows = d.map.length, cols = d.map[0].length;
+  if (rows < MIN_ROWS || rows > MAX_ROWS || cols < MIN_COLS || cols > MAX_COLS) return null;
+  const tiles = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
     const row = d.map[r];
     if (typeof row !== 'string' || row.length !== cols) return null;
     for (let c = 0; c < cols; c++) {
@@ -87,29 +78,33 @@ function levelFromJSON(text) {
     }
   }
   const sp = d.spawn || {};
-  const ok = Number.isInteger(sp.c) && Number.isInteger(sp.r) && sp.c >= 0 && sp.c < cols && sp.r >= 0 && sp.r < ROWS;
-  return { cols, rows: ROWS, tiles, spawn: ok ? { c: sp.c, r: sp.r } : { c: 2, r: 15 } };
+  const ok = Number.isInteger(sp.c) && Number.isInteger(sp.r) && sp.c >= 0 && sp.c < cols && sp.r >= 0 && sp.r < rows;
+  return { cols, rows, tiles, spawn: ok ? { c: sp.c, r: sp.r } : { c: 2, r: Math.max(0, rows - 3) } };
 }
 
 function saveLevel() {
-  try { localStorage.setItem('rushtale.level', levelToJSON()); } catch (e) {}
+  try { localStorage.setItem(SAVE_KEY, levelToJSON()); } catch (e) {}
 }
 function loadLevel() {
   try {
-    const text = localStorage.getItem('rushtale.level');
+    const text = localStorage.getItem(SAVE_KEY);
     return (text && levelFromJSON(text)) || defaultLevel();
   } catch (e) {
     return defaultLevel();
   }
 }
 
-const tileCode = (c, r) => (c >= 0 && c < level.cols && r >= 0 && r < ROWS) ? level.tiles[r * level.cols + c] : 0;
+let level = loadLevel();           // the saved level, or the starting map
+
+const tileCode = (c, r) => (c >= 0 && c < level.cols && r >= 0 && r < level.rows) ? level.tiles[r * level.cols + c] : 0;
 const isTile = (c, r) => { const k = tileCode(c, r); return k >= GRASS && k <= CAVE; };
 function solid(c, r) {
   if (c < 0 || c >= level.cols) return true;     // the level's left and right edges are walls
   return isTile(c, r);
 }
-const clampCam = x => Math.max(0, Math.min(level.cols * T - W, x));
+const filled = (c, r) => c < 0 || c >= level.cols || r >= level.rows || isTile(c, r);
+const clampCamX = x => Math.max(0, Math.min(level.cols * T - W, x));
+const clampCamY = (y, editor) => Math.max(editor ? -BAR : 0, Math.min(level.rows * T - H, y));
 const overlap = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 
 // Solid tiles that overlap a rectangle
@@ -123,6 +118,16 @@ function nearby(a) {
   return out;
 }
 
+// True if no solid tile is between two points
+function clearLine(x0, y0, x1, y1) {
+  const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 10));
+  for (let i = 1; i < n; i++) {
+    const x = x0 + (x1 - x0) * i / n, y = y0 + (y1 - y0) * i / n;
+    if (solid(Math.floor(x / T), Math.floor(y / T))) return false;
+  }
+  return true;
+}
+
 // ---- State ----
 let screen = 'menu';        // 'menu' | 'select' | 'play' | 'win' | 'editor'
 let selected = 0;
@@ -131,10 +136,13 @@ let hovered = null;
 let tool = 'grass';         // editor brush (any id in PALETTE)
 let painting = 0;           // 0 = not painting, 1 = drawing, 2 = erasing
 let mouse = null;
+let sizePanel = false;      // is the level-size panel open?
+let sizeStep = 1;           // how many tiles the size buttons add or remove
 let returnTo = 'menu';      // where Esc goes after playing
 let notice = { text: '', until: 0 };
 const notify = text => { notice = { text, until: performance.now() + 2200 }; };
 let enemies = [];
+let arrows = [];
 let checkpoint = null;      // {c, r} of the last checkpoint flag touched
 let flash = 0;              // red screen flash after getting hurt
 let runTime = 0, winTime = 0;
@@ -143,6 +151,8 @@ let runTime = 0, winTime = 0;
 const keys = {};
 const left  = () => keys.ArrowLeft  || keys.KeyA;
 const right = () => keys.ArrowRight || keys.KeyD;
+const up    = () => keys.ArrowUp    || keys.KeyW;
+const down  = () => keys.ArrowDown  || keys.KeyS;
 const jump  = () => keys.ArrowUp || keys.KeyW || keys.Space;
 
 addEventListener('keydown', e => {
@@ -166,7 +176,10 @@ function onPress(code) {
     if (code === 'Enter') startGame(returnTo);
     if (code === 'Escape') setScreen(returnTo);
   } else if (screen === 'editor') {
-    if (code === 'Escape') { saveLevel(); setScreen('menu'); }
+    if (code === 'Escape') {
+      if (sizePanel) { sizePanel = false; buttons = editorButtons(); }
+      else { saveLevel(); setScreen('menu'); }
+    }
   }
 }
 
@@ -175,10 +188,11 @@ function mousePos(e) {
   return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
 }
 const inside = (p, b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+const cellAt = p => ({ c: Math.floor((p.x + camX) / T), r: Math.floor((p.y + camY) / T) });
 
 function paintAt(p, erase) {
-  const c = Math.floor((p.x + camX) / T), r = Math.floor(p.y / T);
-  if (c < 0 || c >= level.cols || r < 0 || r >= ROWS) return;
+  const { c, r } = cellAt(p);
+  if (c < 0 || c >= level.cols || r < 0 || r >= level.rows) return;
   const code = erase ? 0 : TOOL_CODE[tool];
   if (code < 0) return;                          // the spawn tool does not paint tiles
   level.tiles[r * level.cols + c] = code;
@@ -190,18 +204,18 @@ function stopPaint() {
 canvas.addEventListener('mousemove', e => {
   mouse = mousePos(e);
   hovered = buttons.find(b => inside(mouse, b)) || null;
-  canvas.style.cursor = hovered ? 'pointer' : (screen === 'editor' ? 'crosshair' : 'default');
+  canvas.style.cursor = hovered ? 'pointer' : (screen === 'editor' && !sizePanel ? 'crosshair' : 'default');
   if (painting && mouse.y >= BAR) paintAt(mouse, painting === 2);
 });
 canvas.addEventListener('mouseleave', () => { mouse = null; hovered = null; stopPaint(); });
 canvas.addEventListener('mousedown', e => {
   canvas.focus();
-  if (screen !== 'editor') return;
+  if (screen !== 'editor' || sizePanel) return;
   const p = mousePos(e);
   if (p.y < BAR || buttons.some(b => inside(p, b))) return;
   if (tool === 'spawn' && e.button === 0) {
-    level.spawn = { c: Math.floor((p.x + camX) / T), r: Math.floor(p.y / T) };
-    saveLevel();
+    const { c, r } = cellAt(p);
+    if (c >= 0 && c < level.cols && r >= 0 && r < level.rows) { level.spawn = { c, r }; saveLevel(); }
     return;
   }
   painting = (e.button === 2 || tool === 'erase') ? 2 : 1;
@@ -212,7 +226,8 @@ canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => {
   if (screen !== 'editor') return;
   e.preventDefault();
-  camX = clampCam(camX + (e.deltaX || e.deltaY));
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) camX = clampCamX(camX + (e.deltaX || e.deltaY));
+  else camY = clampCamY(camY + e.deltaY, true);
 }, { passive: false });
 canvas.addEventListener('click', e => {
   const b = buttons.find(b => inside(mousePos(e), b));
@@ -220,17 +235,36 @@ canvas.addEventListener('click', e => {
 });
 
 // ---- Editor actions ----
-function widen() {
-  if (level.cols + 16 > MAX_COLS) { notify('That is the longest level'); return; }
-  const cols = level.cols + 16;
-  const tiles = new Uint8Array(cols * ROWS);
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < level.cols; c++) tiles[r * cols + c] = level.tiles[r * level.cols + c];
-    if (r >= 16) for (let c = level.cols; c < cols; c++) tiles[r * cols + c] = GRASS;
+function focusEditor() {
+  camX = clampCamX(level.spawn.c * T - W / 3);
+  camY = clampCamY(level.spawn.r * T - H * 0.6, true);
+}
+
+// Add (n > 0) or remove (n < 0) tiles on one side of the map
+function resizeLevel(side, n) {
+  const addL = side === 'left' ? n : 0, addT = side === 'top' ? n : 0;
+  const cols = level.cols + (side === 'left' || side === 'right' ? n : 0);
+  const rows = level.rows + (side === 'top' || side === 'bottom' ? n : 0);
+  if (cols < MIN_COLS || rows < MIN_ROWS) { notify('Smallest size is ' + MIN_COLS + ' x ' + MIN_ROWS); return; }
+  if (cols > MAX_COLS || rows > MAX_ROWS) { notify('Biggest size is ' + MAX_COLS + ' x ' + MAX_ROWS); return; }
+  const tiles = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) {
+    const sr = r - addT;
+    if (sr < 0 || sr >= level.rows) continue;
+    for (let c = 0; c < cols; c++) {
+      const sc = c - addL;
+      if (sc >= 0 && sc < level.cols) tiles[r * cols + c] = level.tiles[sr * level.cols + sc];
+    }
   }
-  level = { cols, rows: ROWS, tiles, spawn: level.spawn };
+  const spawn = {
+    c: Math.max(0, Math.min(cols - 1, level.spawn.c + addL)),
+    r: Math.max(0, Math.min(rows - 1, level.spawn.r + addT))
+  };
+  level = { cols, rows, tiles, spawn };
+  camX = clampCamX(camX + addL * T);
+  camY = clampCamY(camY + addT * T, true);
   saveLevel();
-  notify('Level is now ' + cols + ' tiles wide');
+  notify('Level is now ' + cols + ' x ' + rows + ' tiles');
 }
 
 function exportLevel() {
@@ -259,7 +293,7 @@ function importLevel() {
         const loaded = levelFromJSON(reader.result);
         if (!loaded) throw new Error('bad level');
         level = loaded;
-        camX = 0;
+        focusEditor();
         saveLevel();
         notify('Level imported');
       } catch (err) {
@@ -269,6 +303,43 @@ function importLevel() {
     reader.readAsText(file);
   };
   input.click();
+}
+
+const PANEL = { x: 230, y: 96, w: 500, h: 396 };
+
+function editorButtons() {
+  const list = [];
+  let x = 10;
+  for (const [id] of PALETTE) {
+    list.push({ x, y: 8, w: 36, h: 36, swatch: true, tool: id, action: () => { tool = id; } });
+    x += 38;
+  }
+  x += 12;
+  const items = [
+    ['Test', () => { sizePanel = false; saveLevel(); startGame('editor'); }],
+    ['Size', () => { sizePanel = !sizePanel; buttons = editorButtons(); }],
+    ['Export', exportLevel],
+    ['Import', importLevel],
+    ['Menu', () => { sizePanel = false; saveLevel(); setScreen('menu'); }]
+  ];
+  for (const [label, action] of items) {
+    const w = label.length * 12 + 24;
+    list.push({ x, y: 6, w, h: 40, label, size: 12, color: label === 'Test' ? '#8ee07a' : null, active: label === 'Size' && sizePanel, action });
+    x += w + 8;
+  }
+  if (sizePanel) {
+    [1, 5, 20].forEach((v, i) => list.push({
+      x: PANEL.x + 150 + i * 80, y: 178, w: 70, h: 36, label: String(v), size: 14, active: sizeStep === v,
+      action: () => { sizeStep = v; buttons = editorButtons(); }
+    }));
+    ['left', 'right', 'top', 'bottom'].forEach((side, i) => {
+      const y = 232 + i * 52;
+      list.push({ x: PANEL.x + 260, y, w: 90, h: 40, label: '-', size: 22, action: () => resizeLevel(side, -sizeStep) });
+      list.push({ x: PANEL.x + 360, y, w: 90, h: 40, label: '+', size: 22, action: () => resizeLevel(side, sizeStep) });
+    });
+    list.push({ x: W / 2 - 100, y: 442, w: 200, h: 40, label: 'Done', size: 16, primary: true, action: () => { sizePanel = false; buttons = editorButtons(); } });
+  }
+  return list;
 }
 
 // ---- Screens ----
@@ -281,7 +352,7 @@ function setScreen(name) {
     buttons = [
       { x: W / 2 - 200, y: 217, w: 400, h: 64, label: 'Start', primary: true, size: 28, action: startGame },
       { x: W / 2 - 200, y: 297, w: 400, h: 64, label: 'Select Character', primary: true, size: 20, action: () => setScreen('select') },
-      { x: W / 2 - 200, y: 377, w: 400, h: 64, label: 'Level Editor', primary: true, size: 20, action: () => { camX = 0; setScreen('editor'); } }
+      { x: W / 2 - 200, y: 377, w: 400, h: 64, label: 'Level Editor', primary: true, size: 20, action: () => { sizePanel = false; setScreen('editor'); focusEditor(); } }
     ];
   } else if (name === 'select') {
     buttons = CHARACTERS.map((c, i) => ({
@@ -295,25 +366,7 @@ function setScreen(name) {
       { x: W / 2 - 200, y: 350, w: 400, h: 64, label: returnTo === 'editor' ? 'Back to Editor' : 'Menu', primary: true, size: 20, action: () => setScreen(returnTo) }
     ];
   } else if (name === 'editor') {
-    buttons = [];
-    let x = 10;
-    for (const [id] of PALETTE) {
-      buttons.push({ x, y: 8, w: 36, h: 36, swatch: true, tool: id, action: () => { tool = id; } });
-      x += 40;
-    }
-    x += 14;
-    const items = [
-      ['Test', () => { saveLevel(); startGame('editor'); }],
-      ['Wider', widen],
-      ['Export', exportLevel],
-      ['Import', importLevel],
-      ['Menu', () => { saveLevel(); setScreen('menu'); }]
-    ];
-    for (const [label, action] of items) {
-      const w = label.length * 12 + 28;
-      buttons.push({ x, y: 6, w, h: 40, label, size: 12, color: label === 'Test' ? '#8ee07a' : null, action });
-      x += w + 8;
-    }
+    buttons = editorButtons();
   } else {
     buttons = [];
   }
@@ -321,14 +374,24 @@ function setScreen(name) {
 
 // ---- Game world ----
 const GRAVITY = 1800;
+const ARROW_DAMAGE = 50;       // how much HP an archer's arrow takes
+const ARROW_SPEED = 560;       // straight shots (px per second)
+const ARROW_GRAVITY = 900;     // lobbed arrows curve down under this pull
+const SHOOT_RANGE = 480;       // how far an archer can see you with a clear line
+const LOB_RANGE = 360;         // within this distance it can arc an arrow over walls
 let player = null;
+
+function newEnemy(kind, c, r) {
+  const w = kind === 'archer' ? 22 : 26, h = kind === 'archer' ? 32 : 26;
+  return { kind, x: c * T + (T - w) / 2, y: (r + 1) * T - h, w, h, dir: -1, vy: 0, onGround: false, dead: false, deadT: 0, t: 0, cool: 1.2, aim: 0, walk: 0, patrol: -1, alert: false, tilt: 0 };
+}
 
 function makeEnemies() {
   const list = [];
-  for (let r = 0; r < ROWS; r++) for (let c = 0; c < level.cols; c++) {
-    if (tileCode(c, r) === BRWLER) {
-      list.push({ x: c * T + 2, y: (r + 1) * T - 26, w: 26, h: 26, dir: -1, vy: 0, onGround: false, dead: false, deadT: 0, t: 0 });
-    }
+  for (let r = 0; r < level.rows; r++) for (let c = 0; c < level.cols; c++) {
+    const k = tileCode(c, r);
+    if (k === BRWLER) list.push(newEnemy('brwler', c, r));
+    else if (k === ARCHER) list.push(newEnemy('archer', c, r));
   }
   return list;
 }
@@ -336,14 +399,17 @@ function makeEnemies() {
 function startGame(from) {
   returnTo = from === 'editor' ? 'editor' : 'menu';
   const c = CHARACTERS[selected];
-  player = { ...c, vx: 0, vy: 0, onGround: false, face: 1, phase: 0, t: 0 };
+  player = { ...c, vx: 0, vy: 0, onGround: false, face: 1, phase: 0, t: 0, maxHp: c.hp, invuln: 0 };
   enemies = makeEnemies();
+  arrows = [];
   checkpoint = null;
   runTime = 0;
   flash = 0;
   spawnPlayer();
   setScreen('play');
 }
+
+const followY = () => clampCamY(player.y + player.h / 2 - H * 0.55, false);
 
 function spawnPlayer() {
   const sp = checkpoint || level.spawn;           // restart from the last checkpoint flag
@@ -353,42 +419,123 @@ function spawnPlayer() {
   player.vy = 0;
   let guard = 0;
   while (nearby(player).length && guard++ < 20) player.y -= T;   // lift out of tiles if the spawn is buried
-  camX = clampCam(player.x + player.w / 2 - W / 2);
+  camX = clampCamX(player.x + player.w / 2 - W / 2);
+  camY = followY();
 }
 
+// Back to the last checkpoint with full health
 function die() {
   flash = 0.35;
+  arrows = [];
+  player.hp = player.maxHp;
+  player.invuln = 0;
   spawnPlayer();
+}
+
+// Take damage. Returns true if that was the end of you (you respawn).
+function hurt(amount) {
+  if (player.invuln > 0) return false;
+  player.hp -= amount;
+  if (player.hp <= 0) { die(); return true; }
+  flash = 0.35;
+  player.invuln = 1;                // a second of grace (the character blinks)
+  return false;
+}
+
+// A lobbed shot: a launch velocity that arcs over any walls in the way and lands on (tx, ty), or null if there is no room to.
+// It rehearses the flight with the same physics the arrow really uses, and keeps a few pixels clear of every wall.
+function lobShot(sx, sy, tx, ty) {
+  const g = ARROW_GRAVITY, dx = tx - sx, dy = ty - sy, dt = 1 / 120;
+  for (const tf of [0.5, 0.65, 0.8, 0.95, 1.1, 1.3]) {          // try quicker flatter arcs first, then higher slower ones
+    const vx = dx / tf;
+    let vy = (dy - 0.5 * g * tf * tf) / tf;
+    let x = sx, y = sy, ok = true;
+    for (let t = 0; t < tf - 0.08; t += dt) {
+      vy += g * dt; x += vx * dt; y += vy * dt;
+      const c = Math.floor(x / T);
+      if (solid(c, Math.floor((y - 6) / T)) || solid(c, Math.floor(y / T)) || solid(c, Math.floor((y + 6) / T))) { ok = false; break; }
+    }
+    if (ok) return { vx, vy: (dy - 0.5 * g * tf * tf) / tf };
+  }
+  return null;
+}
+
+// Decides what an archer does this frame: patrol, or face you, back away if you're close, and shoot
+function archerAI(e, dt) {
+  const ex = e.x + e.w / 2, ey = e.y + e.h * 0.4;
+  const px = player.x + player.w / 2, py = player.y + player.h / 2;
+  const dx = px - ex, dy = py - ey, adx = Math.abs(dx);
+  const face = dx >= 0 ? 1 : -1;
+  let shot = null;                                               // how it could shoot right now
+  if (Math.abs(dy) < 170 && adx < SHOOT_RANGE) {
+    if (clearLine(ex, ey, px, py)) {
+      const vy = Math.max(-0.4, Math.min(0.4, dy / Math.max(40, adx))) * ARROW_SPEED;
+      shot = { vx: face * ARROW_SPEED, vy, g: 0 };
+    } else if (adx < LOB_RANGE) {                                 // too close to hide behind a wall: lob one over it
+      const lob = lobShot(ex + face * 14, ey, px, py);
+      if (lob) shot = { vx: lob.vx, vy: lob.vy, g: ARROW_GRAVITY };
+    }
+  }
+  e.alert = !!shot;
+  if (shot) {
+    e.dir = face;
+    e.tilt = Math.max(-0.6, Math.min(1.1, Math.atan2(-shot.vy, Math.abs(shot.vx))));
+    e.cool -= dt;
+    e.aim = e.cool < 0.55 ? 1 - Math.max(0, e.cool) / 0.55 : 0;
+    e.walk = (e.aim === 0 && adx < 140) ? -face * 80 : 0;        // back away if you get close, stand still to aim
+    if (e.cool <= 0) {
+      arrows.push({ x: ex + face * 14, y: ey, vx: shot.vx, vy: shot.vy, g: shot.g, life: 3 });
+      e.cool = 1.6;
+      e.aim = 0;
+    }
+  } else {
+    e.cool = Math.max(e.cool, 0.8);                               // a short wind-up the moment it spots you
+    e.aim = 0;
+    e.tilt = 0;
+    e.walk = e.patrol * 45;                                       // wander back and forth
+    e.dir = e.patrol;
+  }
 }
 
 function updateEnemy(e, dt) {
   e.t += dt;
   if (e.dead) { e.deadT += dt; return; }
+  if (e.kind === 'archer') archerAI(e, dt);
+  else e.walk = e.dir * 55;
+
+  let blocked = false;
+  if (e.onGround && e.walk !== 0) {                // never walk off a ledge
+    const fx = e.walk > 0 ? e.x + e.w + 2 : e.x - 2;
+    if (!solid(Math.floor(fx / T), Math.floor((e.y + e.h + 2) / T))) { e.walk = 0; blocked = true; }
+  }
   e.vy += GRAVITY * dt;
-  const dirX = e.dir;
-  e.x += dirX * 55 * dt;
+  const moveX = Math.sign(e.walk);
+  e.x += e.walk * dt;
   const side = nearby(e);
-  if (side.length) { e.x = dirX > 0 ? side[0].x - e.w : side[0].x + side[0].w; e.dir = -dirX; }
+  if (side.length) { e.x = moveX > 0 ? side[0].x - e.w : side[0].x + side[0].w; blocked = true; }
   e.y += e.vy * dt;
   e.onGround = false;
   const down = nearby(e);
   if (down.length) { if (e.vy > 0) { e.y = down[0].y - e.h; e.onGround = true; } e.vy = 0; }
-  if (e.onGround) {                                // turn around at ledges
-    const fx = e.dir > 0 ? e.x + e.w + 2 : e.x - 2;
-    if (!solid(Math.floor(fx / T), Math.floor((e.y + e.h + 2) / T))) e.dir = -e.dir;
+
+  if (blocked) {                                   // turn around at walls and ledges (an alert archer just stops)
+    if (e.kind === 'brwler') e.dir = -e.dir;
+    else if (!e.alert) e.patrol = -e.patrol;
   }
-  if (e.y > ROWS * T + 100) { e.dead = true; e.deadT = 1; }
+  if (e.y > level.rows * T + 100) { e.dead = true; e.deadT = 1; }
 }
 
 function update(dt) {
   if (screen === 'editor') {
-    const d = (right() ? 1 : 0) - (left() ? 1 : 0);
-    if (d) camX = clampCam(camX + d * 700 * dt);
+    const dx = (right() ? 1 : 0) - (left() ? 1 : 0), dy = (down() ? 1 : 0) - (up() ? 1 : 0);
+    if (dx) camX = clampCamX(camX + dx * 700 * dt);
+    if (dy) camY = clampCamY(camY + dy * 700 * dt, true);
     return;
   }
   if (screen !== 'play') return;
   runTime += dt;
   flash = Math.max(0, flash - dt);
+  player.invuln = Math.max(0, player.invuln - dt);
 
   const inWater = tileCode(Math.floor((player.x + player.w / 2) / T), Math.floor((player.y + player.h * 0.6) / T)) === WATER;
   const maxSpeed = player.speed * (inWater ? 0.55 : 1);
@@ -406,7 +553,7 @@ function update(dt) {
   if (jump() && player.onGround) { player.vy = -player.jump; player.onGround = false; }
   else if (jump() && inWater) player.vy = Math.max(player.vy - 2600 * dt, -240);   // swim up
   player.vy += (inWater ? GRAVITY * 0.28 : GRAVITY) * dt;
-  if (inWater) {                                  // water drag: fast falls ease down to a slow sink
+  if (inWater) {                                   // water drag: fast falls ease down to a slow sink
     if (player.vy > 160) player.vy += (160 - player.vy) * Math.min(1, dt * 12);
     player.vy = Math.max(-240, player.vy);
   }
@@ -428,10 +575,10 @@ function update(dt) {
   if (vertHits.length) player.vy = 0;
 
   player.x = Math.max(0, Math.min(level.cols * T - player.w, player.x));
-  if (player.y > ROWS * T + 200) { die(); return; }
+  if (player.y > level.rows * T + 200) { die(); return; }
 
-  const target = clampCam(player.x + player.w / 2 - W / 2);
-  camX += (target - camX) * Math.min(1, dt * 8);
+  camX += (clampCamX(player.x + player.w / 2 - W / 2) - camX) * Math.min(1, dt * 8);
+  camY += (followY() - camY) * Math.min(1, dt * 6);
   player.t += dt;
   if (player.onGround && Math.abs(player.vx) > 5) player.phase += dt * (7 + Math.abs(player.vx) * 0.03);   // walk / sprint cycle
 
@@ -445,7 +592,7 @@ function update(dt) {
     if (k === FINISH) { winTime = runTime; setScreen('win'); return; }
   }
 
-  // Brwlers: jump on their heads to squash them, touch them any other way and you get hurt
+  // Enemies: jump on their heads to squash them, touch them any other way and you get hurt
   for (const e of enemies) {
     updateEnemy(e, dt);
     if (e.dead || !overlap(player, e)) continue;
@@ -455,6 +602,15 @@ function update(dt) {
     } else { die(); return; }
   }
   enemies = enemies.filter(e => !(e.dead && e.deadT > 0.5));
+
+  // Arrows fly straight until they hit a wall or you
+  for (const a of arrows) {
+    a.vy += (a.g || 0) * dt;
+    a.x += a.vx * dt; a.y += a.vy * dt; a.life -= dt;
+    if (a.life <= 0 || solid(Math.floor(a.x / T), Math.floor(a.y / T))) { a.dead = true; continue; }
+    if (overlap(player, { x: a.x - 7, y: a.y - 2, w: 14, h: 4 })) { a.dead = true; if (hurt(ARROW_DAMAGE)) return; }
+  }
+  arrows = arrows.filter(a => !a.dead);
 }
 
 // ---- Drawing ----
@@ -560,9 +716,8 @@ function drawButton(b) {
   if (b.card) return;
   if (b.swatch) return drawSwatch(b);
   const hot = hovered === b;
-  const lit = b.primary || (b.tool && b.tool === tool);
   if (b.color) ctx.fillStyle = hot ? '#a8f095' : b.color;
-  else if (lit) ctx.fillStyle = hot ? '#ffe45c' : '#ffd23f';
+  else if (b.primary || b.active) ctx.fillStyle = hot ? '#ffe45c' : '#ffd23f';
   else ctx.fillStyle = hot ? '#e3e8f3' : '#cfd6e6';
   ctx.fillRect(b.x, b.y, b.w, b.h);
   ctx.strokeStyle = '#000'; ctx.lineWidth = 4;
@@ -605,6 +760,54 @@ function drawBrwler(x, y, dir, t, dead) {
 }
 
 // One tile at (x, y). o: { grassTop, active }
+// Archer: a hooded bowman. (x, y) is the top-left of its 22 x 32 hitbox. aim: 0 (relaxed) to 1 (fully drawn)
+function drawArcher(x, y, dir, t, aim, dead, tilt = 0, moving = false) {
+  ctx.save();
+  ctx.translate(x + 11, y + 32);
+  ctx.scale(dir > 0 ? 1 : -1, dead ? 0.3 : 1);
+  const step = moving && !dead ? Math.sin(t * 10) : 0;
+  ctx.fillStyle = '#46301f';                                                   // boots
+  ctx.fillRect(-7, -5 - Math.max(0, step) * 3, 6, 5); ctx.fillRect(1, -5 - Math.max(0, -step) * 3, 6, 5);
+  ctx.fillStyle = '#6b4a2a';                                                   // quiver on the back
+  ctx.fillRect(-12, -25, 5, 15);
+  ctx.fillStyle = '#d9d2c0'; ctx.fillRect(-11, -28, 1, 4); ctx.fillRect(-9, -27, 1, 3);
+  ctx.fillStyle = '#2f6b3a'; ctx.fillRect(-7, -22, 14, 17);                    // tunic
+  ctx.fillStyle = '#6b4a2a'; ctx.fillRect(-7, -12, 14, 2);                     // belt
+  ctx.fillStyle = '#f0c9a0'; ctx.fillRect(-2, -30, 8, 8);                      // face
+  ctx.fillStyle = '#1b1b1b'; ctx.fillRect(3, -27, 2, 2);
+  ctx.fillStyle = '#22552d';                                                   // hood
+  ctx.beginPath(); ctx.moveTo(-7, -29); ctx.lineTo(0, -39); ctx.lineTo(7, -29); ctx.lineTo(7, -31); ctx.closePath(); ctx.fill();
+  ctx.fillRect(-7, -30, 5, 10);
+  ctx.save();                                                                  // arm and bow tilt up for a lob
+  ctx.translate(2, -18); ctx.rotate(-tilt); ctx.translate(-2, 18);
+  ctx.fillStyle = '#2f6b3a'; ctx.fillRect(0, -20, 10, 3);                      // arm holding the bow
+  ctx.fillStyle = '#f0c9a0'; ctx.fillRect(9, -21, 3, 4);
+  ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';     // bow
+  ctx.beginPath(); ctx.arc(2, -18, 11, -1.0, 1.0); ctx.stroke();
+  const pull = 7.9 - 9 * aim;
+  ctx.strokeStyle = '#e8e2d0'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(7.9, -27.3); ctx.lineTo(pull, -18); ctx.lineTo(7.9, -8.7); ctx.stroke();
+  if (aim > 0.02) {                                                            // arrow nocked on the string
+    ctx.fillStyle = '#cfc7b3'; ctx.fillRect(pull, -18.8, 20 - pull, 1.6);
+    ctx.fillStyle = '#9aa3b5';
+    ctx.beginPath(); ctx.moveTo(20, -21); ctx.lineTo(25, -18); ctx.lineTo(20, -15); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#d94a4a'; ctx.fillRect(pull, -20, 3, 4);
+  }
+  ctx.restore();
+  ctx.restore();
+}
+
+function drawArrow(a) {
+  ctx.save();
+  ctx.translate(a.x, a.y);
+  ctx.rotate(Math.atan2(a.vy, a.vx));
+  ctx.fillStyle = '#cfc7b3'; ctx.fillRect(-9, -1, 15, 2);
+  ctx.fillStyle = '#9aa3b5';
+  ctx.beginPath(); ctx.moveTo(6, -3.5); ctx.lineTo(12, 0); ctx.lineTo(6, 3.5); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#d94a4a'; ctx.fillRect(-10, -3, 4, 6);
+  ctx.restore();
+}
+
 function drawTileArt(code, x, y, h, o = {}) {
   if (code === GRASS || code === DIRT) {
     ctx.fillStyle = '#8a5a34';
@@ -667,6 +870,8 @@ function drawTileArt(code, x, y, h, o = {}) {
     }
   } else if (code === BRWLER) {
     drawBrwler(x + 2, y + T - 26, 1, 0, false);
+  } else if (code === ARCHER) {
+    drawArcher(x + 4, y + T - 32, 1, 0, 0, false);
   }
 }
 
@@ -680,6 +885,7 @@ function drawSwatch(b) {
   if (code > 0) {
     if (code > CAVE) { ctx.fillStyle = '#8fd3ff'; ctx.fillRect(x, y, T, T); }
     if (code === WATER) drawWaterTile(x, y, true, 0);
+    else if (code === ARCHER) { ctx.translate(x + 3, y + 9); ctx.scale(0.8, 0.8); drawTileArt(code, 0, 0, 7); }
     else drawTileArt(code, x, y, 7, { grassTop: true });
   } else if (b.tool === 'erase') {
     ctx.fillStyle = '#f1f1f1'; ctx.fillRect(x, y, T, T);
@@ -697,13 +903,15 @@ function drawSwatch(b) {
 function drawWorld(showMarkers) {
   ctx.fillStyle = '#8fd3ff';
   ctx.fillRect(0, 0, W, H);
-  const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(level.cols - 1, Math.floor((camX + W) / T));
+  const rx = Math.round(camX), ry = Math.round(camY);
+  const c0 = Math.max(0, Math.floor(rx / T)), c1 = Math.min(level.cols - 1, Math.floor((rx + W) / T));
+  const r0 = Math.max(0, Math.floor(ry / T)), r1 = Math.min(level.rows - 1, Math.floor((ry + H) / T));
   const playing = screen === 'play' || screen === 'win';
   ctx.save();
-  ctx.translate(-Math.round(camX), 0);
-  for (let r = 0; r < ROWS; r++) for (let c = c0; c <= c1; c++) {
+  ctx.translate(-rx, -ry);
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
     const code = level.tiles[r * level.cols + c];
-    if (!code || code === WATER || (code === BRWLER && !showMarkers)) continue;
+    if (!code || code === WATER || ((code === BRWLER || code === ARCHER) && !showMarkers)) continue;
     drawTileArt(code, c * T, r * T, tileHash(c, r), {
       grassTop: !isTile(c, r - 1),
       active: playing && checkpoint && checkpoint.c === c && checkpoint.r === r
@@ -714,11 +922,13 @@ function drawWorld(showMarkers) {
 
 // Water is drawn after the characters so you can see them through it
 function drawWater() {
-  const c0 = Math.max(0, Math.floor(camX / T)), c1 = Math.min(level.cols - 1, Math.floor((camX + W) / T));
+  const rx = Math.round(camX), ry = Math.round(camY);
+  const c0 = Math.max(0, Math.floor(rx / T)), c1 = Math.min(level.cols - 1, Math.floor((rx + W) / T));
+  const r0 = Math.max(0, Math.floor(ry / T)), r1 = Math.min(level.rows - 1, Math.floor((ry + H) / T));
   const time = performance.now() / 1000;
   ctx.save();
-  ctx.translate(-Math.round(camX), 0);
-  for (let r = 0; r < ROWS; r++) for (let c = c0; c <= c1; c++) {
+  ctx.translate(-rx, -ry);
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
     if (tileCode(c, r) === WATER) drawWaterTile(c * T, r * T, tileCode(c, r - 1) !== WATER, time);
   }
   ctx.restore();
@@ -751,10 +961,35 @@ function drawSelect() {
 
 function drawScene() {
   drawWorld(false);
-  for (const e of enemies) drawBrwler(Math.round(e.x - camX), Math.round(e.y), e.dir, e.t, e.dead);
+  const rx = Math.round(camX), ry = Math.round(camY);
+  for (const e of enemies) {
+    if (e.kind === 'archer') drawArcher(Math.round(e.x - rx), Math.round(e.y - ry), e.dir, e.t, e.aim, e.dead, e.tilt, Math.abs(e.walk) > 1);
+    else drawBrwler(Math.round(e.x - rx), Math.round(e.y - ry), e.dir, e.t, e.dead);
+  }
   const pose = { speed: Math.abs(player.vx), air: !player.onGround, phase: player.phase, t: player.t };
-  drawChar(player, Math.round(player.x - camX), player.y, 1, player.face, pose);
+  if (!(player.invuln > 0 && Math.floor(player.invuln * 10) % 2 === 0)) {
+    drawChar(player, Math.round(player.x - rx), Math.round(player.y - ry), 1, player.face, pose);
+  }
+  ctx.save();
+  ctx.translate(-rx, -ry);
+  arrows.forEach(drawArrow);
+  ctx.restore();
   drawWater();
+}
+
+function drawHud() {
+  const x = 20, y = 40, w = 180, h = 16, bx = x + 34;
+  outlined('HP', x + 12, y + h / 2 + 1, 12, '#fff', 3);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(bx - 3, y - 3, w + 6, h + 6);
+  ctx.fillStyle = '#5a1414';
+  ctx.fillRect(bx, y, w, h);
+  const frac = Math.max(0, player.hp / player.maxHp);
+  ctx.fillStyle = frac > 0.5 ? '#3fb950' : (frac > 0.25 ? '#f2c230' : '#e02020');
+  ctx.fillRect(bx, y, Math.round(w * frac), h);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.fillRect(bx, y, Math.round(w * frac), 4);
+  outlined(String(Math.max(0, Math.ceil(player.hp))), bx + w / 2, y + h / 2 + 1, 10, '#fff', 3);
 }
 
 function drawPlay() {
@@ -764,6 +999,7 @@ function drawPlay() {
     ctx.fillRect(0, 0, W, H);
   }
   text(returnTo === 'editor' ? 'Esc: back to editor' : 'Esc: menu', 20, 24, 14, '#1b2233', BODY_FONT, 'left');
+  drawHud();
 }
 
 function drawWin() {
@@ -775,40 +1011,57 @@ function drawWin() {
   buttons.forEach(drawButton);
 }
 
+function drawSizePanel() {
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(PANEL.x, PANEL.y, PANEL.w, PANEL.h);
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 5;
+  ctx.strokeRect(PANEL.x + 2.5, PANEL.y + 2.5, PANEL.w - 5, PANEL.h - 5);
+  outlined('LEVEL SIZE', W / 2, PANEL.y + 34, 22, '#e02020', 4);
+  text(level.cols + ' wide x ' + level.rows + ' tall (tiles)', W / 2, PANEL.y + 62, 18, '#1b2233');
+  text('Change by', PANEL.x + 36, 196, 16, '#1b2233', BODY_FONT, 'left');
+  ['Left', 'Right', 'Top', 'Bottom'].forEach((name, i) => text(name, PANEL.x + 36, 252 + i * 52, 20, '#1b2233', BODY_FONT, 'left'));
+}
+
 function drawEditor() {
   drawWorld(true);
   drawWater();
 
+  const rx = Math.round(camX), ry = Math.round(camY);
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.12)';                       // grid
   ctx.lineWidth = 1;
   ctx.beginPath();
-  for (let x = -(camX % T); x <= W; x += T) { ctx.moveTo(Math.round(x) + 0.5, BAR); ctx.lineTo(Math.round(x) + 0.5, H); }
-  for (let y = 0; y <= H; y += T) { ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); }
+  for (let x = -(((rx % T) + T) % T); x <= W; x += T) { ctx.moveTo(x + 0.5, BAR); ctx.lineTo(x + 0.5, H); }
+  for (let y = -(((ry % T) + T) % T); y <= H; y += T) { ctx.moveTo(0, y + 0.5); ctx.lineTo(W, y + 0.5); }
   ctx.stroke();
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 3;                    // edge of the level
+  ctx.strokeRect(-rx, -ry, level.cols * T, level.rows * T);
 
   const ch = CHARACTERS[selected];                                // spawn marker
-  const sx = level.spawn.c * T - camX, sy = level.spawn.r * T;
+  const sx = level.spawn.c * T - rx, sy = level.spawn.r * T - ry;
   ctx.globalAlpha = 0.75;
   drawChar(ch, Math.round(sx + (T - ch.w) / 2), sy + T - ch.h, 1, 1, {});
   ctx.globalAlpha = 1;
   ctx.strokeStyle = '#e02020'; ctx.lineWidth = 2;
   ctx.strokeRect(sx + 1, sy + 1, T - 2, T - 2);
 
-  if (mouse && mouse.y >= BAR && !hovered) {                      // cell under the cursor
-    const c = Math.floor((mouse.x + camX) / T), r = Math.floor(mouse.y / T);
+  if (mouse && mouse.y >= BAR && !hovered && !sizePanel) {        // cell under the cursor
+    const { c, r } = cellAt(mouse);
     ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
-    ctx.strokeRect(c * T - camX + 1, r * T + 1, T - 2, T - 2);
+    ctx.strokeRect(c * T - rx + 1, r * T - ry + 1, T - 2, T - 2);
   }
 
   ctx.fillStyle = '#ffffff';                                      // toolbar
   ctx.fillRect(0, 0, W, BAR);
   ctx.fillStyle = '#000';
   ctx.fillRect(0, BAR - 3, W, 3);
+  if (sizePanel) drawSizePanel();
   buttons.forEach(drawButton);
   const over = hovered && hovered.swatch;
   const name = PALETTE.find(p => p[0] === (over ? hovered.tool : tool))[1];
-  text((over ? 'Pick: ' : 'Brush: ') + name + '.   Left-click paints, right-click erases. Left/Right keys or scroll to look around.',
-       12, BAR + 20, 14, '#1b2233', BODY_FONT, 'left');
+  if (!sizePanel) {
+    text((over ? 'Pick: ' : 'Brush: ') + name + '.   Left-click paints, right-click erases. Arrow keys or the wheel scroll (hold Shift for sideways). Size changes the map size.',
+         12, BAR + 20, 13, '#1b2233', BODY_FONT, 'left');
+  }
 }
 
 function draw() {
