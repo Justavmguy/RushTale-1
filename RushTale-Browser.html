@@ -12,7 +12,7 @@
 <body>
   <canvas id="game" width="960" height="540"></canvas>
   <script>
-// Rush Tale: menu -> (character select) -> play.
+// Rush Tale: menu -> zones -> levels -> play.
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
 const W = canvas.width, H = canvas.height;
@@ -94,7 +94,8 @@ function loadLevel() {
   }
 }
 
-let level = loadLevel();           // the saved level, or the starting map
+let editorLevel = loadLevel();     // the level edited and saved in the editor
+let level = editorLevel;           // active level being played or edited
 
 const tileCode = (c, r) => (c >= 0 && c < level.cols && r >= 0 && r < level.rows) ? level.tiles[r * level.cols + c] : 0;
 const isTile = (c, r) => { const k = tileCode(c, r); return k >= GRASS && k <= CAVE; };
@@ -129,7 +130,8 @@ function clearLine(x0, y0, x1, y1) {
 }
 
 // ---- State ----
-let screen = 'menu';        // 'menu' | 'select' | 'play' | 'win' | 'editor'
+let screen = 'menu';        // 'menu' | 'zones' | 'levels' | 'select' | 'play' | 'win' | 'editor'
+let selectedZone = 'Plains';
 let selected = 0;
 let buttons = [];           // clickable rects for the current screen
 let hovered = null;
@@ -165,7 +167,13 @@ addEventListener('keyup', e => { keys[e.code] = false; });
 function onPress(code) {
   const confirm = code === 'Enter' || code === 'Space';
   if (screen === 'menu') {
-    if (confirm) startGame();
+    if (confirm) setScreen('zones');
+  } else if (screen === 'zones') {
+    if (confirm) { selectedZone = 'Plains'; setScreen('levels'); }
+    if (code === 'Escape') setScreen('menu');
+  } else if (screen === 'levels') {
+    if (confirm) { level = defaultLevel(); startGame('levels'); }
+    if (code === 'Escape') setScreen('zones');
   } else if (screen === 'select') {
     if (code === 'ArrowLeft' || code === 'KeyA') selected = (selected + CHARACTERS.length - 1) % CHARACTERS.length;
     if (code === 'ArrowRight' || code === 'KeyD') selected = (selected + 1) % CHARACTERS.length;
@@ -260,7 +268,8 @@ function resizeLevel(side, n) {
     c: Math.max(0, Math.min(cols - 1, level.spawn.c + addL)),
     r: Math.max(0, Math.min(rows - 1, level.spawn.r + addT))
   };
-  level = { cols, rows, tiles, spawn };
+  editorLevel = { cols, rows, tiles, spawn };
+  level = editorLevel;
   camX = clampCamX(camX + addL * T);
   camY = clampCamY(camY + addT * T, true);
   saveLevel();
@@ -292,7 +301,8 @@ function importLevel() {
       try {
         const loaded = levelFromJSON(reader.result);
         if (!loaded) throw new Error('bad level');
-        level = loaded;
+        editorLevel = loaded;
+        level = editorLevel;
         focusEditor();
         saveLevel();
         notify('Level imported');
@@ -350,9 +360,19 @@ function setScreen(name) {
   canvas.style.cursor = 'default';
   if (name === 'menu') {
     buttons = [
-      { x: W / 2 - 200, y: 217, w: 400, h: 64, label: 'Start', primary: true, size: 28, action: startGame },
+      { x: W / 2 - 200, y: 217, w: 400, h: 64, label: 'Start', primary: true, size: 28, action: () => setScreen('zones') },
       { x: W / 2 - 200, y: 297, w: 400, h: 64, label: 'Select Character', primary: true, size: 20, action: () => setScreen('select') },
-      { x: W / 2 - 200, y: 377, w: 400, h: 64, label: 'Level Editor', primary: true, size: 20, action: () => { sizePanel = false; setScreen('editor'); focusEditor(); } }
+      { x: W / 2 - 200, y: 377, w: 400, h: 64, label: 'Level Editor', primary: true, size: 20, action: () => { sizePanel = false; level = editorLevel; setScreen('editor'); focusEditor(); } }
+    ];
+  } else if (name === 'zones') {
+    buttons = [
+      { x: 30, y: 30, w: 140, h: 48, label: 'Back', size: 16, action: () => setScreen('menu') },
+      { x: W / 2 - 200, y: 230, w: 400, h: 72, label: 'Plains', color: '#7ee068', size: 28, action: () => { selectedZone = 'Plains'; setScreen('levels'); } }
+    ];
+  } else if (name === 'levels') {
+    buttons = [
+      { x: 30, y: 30, w: 140, h: 48, label: 'Back', size: 16, action: () => setScreen('zones') },
+      { x: W / 2 - 200, y: 230, w: 400, h: 72, label: 'Simple Hill', color: '#7ee068', size: 24, action: () => { level = defaultLevel(); startGame('levels'); } }
     ];
   } else if (name === 'select') {
     buttons = CHARACTERS.map((c, i) => ({
@@ -363,7 +383,7 @@ function setScreen(name) {
   } else if (name === 'win') {
     buttons = [
       { x: W / 2 - 200, y: 270, w: 400, h: 64, label: 'Play Again', primary: true, size: 24, action: () => startGame(returnTo) },
-      { x: W / 2 - 200, y: 350, w: 400, h: 64, label: returnTo === 'editor' ? 'Back to Editor' : 'Menu', primary: true, size: 20, action: () => setScreen(returnTo) }
+      { x: W / 2 - 200, y: 350, w: 400, h: 64, label: returnTo === 'editor' ? 'Back to Editor' : (returnTo === 'levels' ? 'Levels' : 'Menu'), primary: true, size: 20, action: () => setScreen(returnTo) }
     ];
   } else if (name === 'editor') {
     buttons = editorButtons();
@@ -397,7 +417,7 @@ function makeEnemies() {
 }
 
 function startGame(from) {
-  returnTo = from === 'editor' ? 'editor' : 'menu';
+  returnTo = (from === 'editor' || from === 'levels') ? from : 'menu';
   const c = CHARACTERS[selected];
   player = { ...c, vx: 0, vy: 0, onGround: false, face: 1, phase: 0, t: 0, maxHp: c.hp, invuln: 0 };
   enemies = makeEnemies();
@@ -759,7 +779,6 @@ function drawBrwler(x, y, dir, t, dead) {
   ctx.restore();
 }
 
-// One tile at (x, y). o: { grassTop, active }
 // Archer: a hooded bowman. (x, y) is the top-left of its 22 x 32 hitbox. aim: 0 (relaxed) to 1 (fully drawn)
 function drawArcher(x, y, dir, t, aim, dead, tilt = 0, moving = false) {
   ctx.save();
@@ -941,6 +960,20 @@ function drawMenu() {
   buttons.forEach(drawButton);
 }
 
+function drawZones() {
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  outlined('SELECT ZONE', W / 2, 120, 36, '#e02020', 6);
+  buttons.forEach(drawButton);
+}
+
+function drawLevels() {
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  outlined(selectedZone.toUpperCase() + ' LEVELS', W / 2, 120, 34, selectedZone === 'Plains' ? '#58b947' : '#e02020', 6);
+  buttons.forEach(drawButton);
+}
+
 function drawSelect() {
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, W, H);
@@ -998,7 +1031,8 @@ function drawPlay() {
     ctx.fillStyle = 'rgba(224, 32, 32, ' + Math.min(0.5, flash * 1.5) + ')';
     ctx.fillRect(0, 0, W, H);
   }
-  text(returnTo === 'editor' ? 'Esc: back to editor' : 'Esc: menu', 20, 24, 14, '#1b2233', BODY_FONT, 'left');
+  const backText = returnTo === 'editor' ? 'Esc: back to editor' : (returnTo === 'levels' ? 'Esc: levels' : 'Esc: menu');
+  text(backText, 20, 24, 14, '#1b2233', BODY_FONT, 'left');
   drawHud();
 }
 
@@ -1066,6 +1100,8 @@ function drawEditor() {
 
 function draw() {
   if (screen === 'menu') drawMenu();
+  else if (screen === 'zones') drawZones();
+  else if (screen === 'levels') drawLevels();
   else if (screen === 'select') drawSelect();
   else if (screen === 'editor') drawEditor();
   else if (screen === 'win') drawWin();
